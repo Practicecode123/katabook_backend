@@ -39,13 +39,21 @@ allowed_origins = [
     for origin in settings.frontend_url.split(",")
     if origin.strip()
 ]
-for dev_origin in ("http://localhost:5173", "http://localhost:5174", "http://127.0.0.1:5173", "http://127.0.0.1:5174"):
-    if dev_origin not in allowed_origins:
-        allowed_origins.append(dev_origin)
+for default_origin in (
+    "https://katabook-frontend-15hknoshd-akhilthadaka97-3631s-projects.vercel.app",
+    "https://katabook-frontend.vercel.app",
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5174",
+):
+    if default_origin not in allowed_origins:
+        allowed_origins.append(default_origin)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -59,6 +67,8 @@ app.include_router(payments.router)
 app.include_router(dashboard.router)
 
 
+@app.get("/", tags=["Health"])
+@app.get("/health", tags=["Health"])
 @app.get("/api/health", tags=["Health"])
 def health_check() -> dict[str, str]:
     """Verify that the backend service and MongoDB Atlas are reachable."""
