@@ -35,7 +35,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 allowed_origins = [
-    origin.strip()
+    origin.strip().rstrip("/")
     for origin in settings.frontend_url.split(",")
     if origin.strip()
 ]
@@ -49,6 +49,8 @@ for default_origin in (
 ):
     if default_origin not in allowed_origins:
         allowed_origins.append(default_origin)
+
+print(f"Startup CORS allowed_origins: {allowed_origins}")
 
 app.add_middleware(
     CORSMiddleware,
