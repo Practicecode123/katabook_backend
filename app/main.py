@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,11 +12,15 @@ from app.security import limiter
 from app.seed import init_db_and_seed
 
 settings = get_settings()
+logger = logging.getLogger("khatabook")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_db_and_seed()
+    try:
+        init_db_and_seed()
+    except Exception as exc:
+        logger.error("MongoDB startup initialization failed: %s", exc)
     yield
 
 

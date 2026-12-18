@@ -1,5 +1,6 @@
 """MongoDB Atlas client, database accessor, and index management."""
 
+import certifi
 from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.database import Database
 
@@ -16,12 +17,15 @@ def get_mongo_client() -> MongoClient:
     if _client is None:
         if not settings.mongodb_uri:
             raise RuntimeError("MONGODB_URI is not configured in environment variables")
-        _client = MongoClient(
-            settings.mongodb_uri,
-            serverSelectionTimeoutMS=10000,
-            connectTimeoutMS=10000,
-            retryWrites=True,
-        )
+        kwargs: dict = {
+            "serverSelectionTimeoutMS": 15000,
+            "connectTimeoutMS": 15000,
+            "retryWrites": True,
+        }
+        if settings.mongodb_uri.startswith("mongodb+srv://") or "tls=true" in settings.mongodb_uri.lower():
+            kwargs["tls"] = True
+            kwargs["tlsCAFile"] = certifi.where()
+        _client = MongoClient(settings.mongodb_uri, **kwargs)
     return _client
 
 
