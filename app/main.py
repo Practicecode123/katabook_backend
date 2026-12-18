@@ -30,6 +30,7 @@ app = FastAPI(
     version="1.0.0",
     description="Production MongoDB Atlas REST API for KhataBook Pro",
     lifespan=lifespan,
+    redirect_slashes=False,
 )
 
 app.state.limiter = limiter

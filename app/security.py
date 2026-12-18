@@ -1,7 +1,8 @@
+import logging
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jose import ExpiredSignatureError, JWTError, jwt
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from passlib.context import CryptContext
 from slowapi import Limiter
@@ -10,6 +11,7 @@ from slowapi.util import get_remote_address
 from app.config import get_settings
 from app.database import get_db
 
+logger = logging.getLogger("khatabook.auth")
 settings = get_settings()
 
 ACCESS_TOKEN_EXPIRE_HOURS = 8
@@ -41,7 +43,22 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ) -> dict:
-    if not credentials or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+    if not credentials:
+        logger.warning("401 auth failure: missing Authorization header")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if credentials.scheme.lower() != "bearer":
+        logger.warning("401 auth failure: invalid auth scheme (%s)", credentials.scheme)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication scheme",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not credentials.credentials:
+        logger.warning("401 auth failure: empty Bearer token")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
@@ -55,12 +72,21 @@ async def get_current_user(
         )
         user_id: str | None = payload.get("sub")
         if not user_id:
+            logger.warning("401 auth failure: missing sub claim in token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid authentication token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+    except ExpiredSignatureError as exc:
+        logger.warning("401 auth failure: expired token")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired, please log in again",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
     except JWTError as exc:
+        logger.warning("401 auth failure: invalid token signature or format")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired session",
@@ -69,6 +95,7 @@ async def get_current_user(
 
     user = await db.users.find_one({"id": user_id, "is_active": True}, {"_id": 0})
     if not user:
+        logger.warning("401 auth failure: user not found or inactive (sub=%s)", user_id)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account not found or inactive",
