@@ -39,21 +39,28 @@ def login(
         )
 
     token = create_access_token(user["id"], user["role"])
+    is_prod = settings.environment == "production"
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
-        samesite="lax",
-        secure=settings.environment == "production",
+        samesite="none" if is_prod else "lax",
+        secure=is_prod,
         max_age=60 * 60 * 12,
         path="/",
     )
-    return user
+    return {**user, "access_token": token}
 
 
 @router.post("/logout")
 def logout(response: Response):
-    response.delete_cookie(key=COOKIE_NAME, path="/")
+    is_prod = settings.environment == "production"
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        samesite="none" if is_prod else "lax",
+        secure=is_prod,
+    )
     return {"message": "Logged out"}
 
 
