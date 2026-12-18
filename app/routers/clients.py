@@ -3,9 +3,9 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pymongo.database import Database
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.database import get_db
+from app.database import get_db, validate_ref_id
 from app.schemas.schemas import (
     ClientCreate,
     ClientProfileOut,
@@ -25,27 +25,30 @@ from app.services.finance import (
 router = APIRouter(prefix="/api/clients", tags=["Clients"])
 
 
-def _find_active_client(db: Database, client_ref: str) -> dict | None:
-    return db.clients.find_one(
+async def _find_active_client(db: AsyncIOMotorDatabase, client_ref: str) -> dict | None:
+    ref = validate_ref_id(client_ref, allow_client_code=True)
+    return await db.clients.find_one(
         {
             "is_deleted": False,
-            "$or": [{"id": client_ref}, {"client_code": client_ref}],
+            "$or": [{"id": ref}, {"client_code": ref}],
         },
         {"_id": 0},
     )
 
 
-def _group_dues_and_payments(db: Database, client_ids: list[str]):
-    dues = list(
-        db.dues.find(
-            {"client_id": {"$in": client_ids}, "is_deleted": False}, {"_id": 0}
-        )
-    )
+async def _group_dues_and_payments(db: AsyncIOMotorDatabase, client_ids: list[str]):
+    if not client_ids:
+        return {}, {}
+    dues = await db.dues.find(
+        {"client_id": {"$in": client_ids}, "is_deleted": False}, {"_id": 0}
+    ).to_list(length=None)
     due_ids = [d["id"] for d in dues]
-    payments = list(
-        db.payments.find(
+    payments = (
+        await db.payments.find(
             {"due_id": {"$in": due_ids}, "is_deleted": False}, {"_id": 0}
-        )
+        ).to_list(length=None)
+        if due_ids
+        else []
     )
     dues_by_client: dict[str, list[dict]] = {}
     for d in dues:
@@ -59,12 +62,12 @@ def _group_dues_and_payments(db: Database, client_ids: list[str]):
 
 
 @router.get("", response_model=list[ClientSummaryOut])
-def list_clients(
+async def list_clients(
     q: str = Query(default="", description="Search by name, company, phone, or client code"),
     status_filter: str = Query(default="all", alias="status"),
     sort: str = Query(default="newest"),
     _: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     query: dict = {"is_deleted": False}
     if q.strip():
@@ -78,8 +81,8 @@ def list_clients(
             {"client_code": regex},
         ]
 
-    clients = list(db.clients.find(query, {"_id": 0}))
-    dues_by_client, payments_by_due = _group_dues_and_payments(
+    clients = await db.clients.find(query, {"_id": 0}).to_list(length=None)
+    dues_by_client, payments_by_due = await _group_dues_and_payments(
         db, [c["id"] for c in clients]
     )
 
@@ -108,13 +111,13 @@ def list_clients(
 
 
 @router.post("", response_model=ClientSummaryOut, status_code=status.HTTP_201_CREATED)
-def create_client(
+async def create_client(
     payload: ClientCreate,
     current_user: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     if not payload.allow_duplicate_phone:
-        existing = db.clients.find_one(
+        existing = await db.clients.find_one(
             {"phone": payload.phone, "is_deleted": False}, {"_id": 0}
         )
         if existing:
@@ -126,7 +129,7 @@ def create_client(
     now = datetime.now(timezone.utc)
     client_doc = {
         "id": str(uuid.uuid4()),
-        "client_code": generate_client_code(db),
+        "client_code": await generate_client_code(db),
         "name": payload.name,
         "company": payload.company.strip() if payload.company else None,
         "phone": payload.phone,
@@ -138,9 +141,9 @@ def create_client(
         "updated_at": now,
         "is_deleted": False,
     }
-    db.clients.insert_one(client_doc.copy())
+    await db.clients.insert_one(client_doc.copy())
 
-    record_audit(
+    await record_audit(
         db,
         user_id=current_user["id"],
         action="CREATE",
@@ -157,16 +160,16 @@ def create_client(
 
 
 @router.get("/{client_ref}", response_model=ClientProfileOut)
-def get_client_profile(
+async def get_client_profile(
     client_ref: str,
     _: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    client = _find_active_client(db, client_ref)
+    client = await _find_active_client(db, client_ref)
     if not client:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
 
-    dues_by_client, payments_by_due = _group_dues_and_payments(db, [client["id"]])
+    dues_by_client, payments_by_due = await _group_dues_and_payments(db, [client["id"]])
     active_dues = dues_by_client.get(client["id"], [])
     active_dues.sort(key=lambda d: (str(d["due_date"]), str(d.get("due_time", ""))), reverse=True)
 
@@ -186,13 +189,13 @@ def get_client_profile(
 
 
 @router.put("/{client_ref}", response_model=ClientSummaryOut)
-def update_client(
+async def update_client(
     client_ref: str,
     payload: ClientUpdate,
     current_user: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    client = _find_active_client(db, client_ref)
+    client = await _find_active_client(db, client_ref)
     if not client:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
 
@@ -218,10 +221,10 @@ def update_client(
     if payload.notes is not None:
         updates["notes"] = payload.notes.strip() or None
 
-    db.clients.update_one({"id": client["id"]}, {"$set": updates})
+    await db.clients.update_one({"id": client["id"]}, {"$set": updates})
     client.update(updates)
 
-    record_audit(
+    await record_audit(
         db,
         user_id=current_user["id"],
         action="UPDATE",
@@ -237,36 +240,38 @@ def update_client(
             "notes": client.get("notes"),
         },
     )
-    dues_by_client, payments_by_due = _group_dues_and_payments(db, [client["id"]])
+    dues_by_client, payments_by_due = await _group_dues_and_payments(db, [client["id"]])
     return compute_client_summary(client, dues_by_client.get(client["id"], []), payments_by_due)
 
 
 @router.delete("/{client_ref}")
-def delete_client(
+async def delete_client(
     client_ref: str,
     current_user: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    client = _find_active_client(db, client_ref)
+    client = await _find_active_client(db, client_ref)
     if not client:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
 
     now = datetime.now(timezone.utc)
-    db.clients.update_one({"id": client["id"]}, {"$set": {"is_deleted": True, "updated_at": now}})
+    await db.clients.update_one(
+        {"id": client["id"]}, {"$set": {"is_deleted": True, "updated_at": now}}
+    )
 
-    due_ids = [
-        d["id"]
-        for d in db.dues.find({"client_id": client["id"], "is_deleted": False}, {"_id": 0, "id": 1})
-    ]
+    due_docs = await db.dues.find(
+        {"client_id": client["id"], "is_deleted": False}, {"_id": 0, "id": 1}
+    ).to_list(length=None)
+    due_ids = [d["id"] for d in due_docs]
     if due_ids:
-        db.dues.update_many(
+        await db.dues.update_many(
             {"id": {"$in": due_ids}}, {"$set": {"is_deleted": True, "updated_at": now}}
         )
-        db.payments.update_many(
+        await db.payments.update_many(
             {"due_id": {"$in": due_ids}}, {"$set": {"is_deleted": True, "updated_at": now}}
         )
 
-    record_audit(
+    await record_audit(
         db,
         user_id=current_user["id"],
         action="DELETE",
@@ -282,16 +287,16 @@ def delete_client(
 
 
 @router.post("/{client_ref}/clear")
-def clear_all_client_dues(
+async def clear_all_client_dues(
     client_ref: str,
     current_user: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    client = _find_active_client(db, client_ref)
+    client = await _find_active_client(db, client_ref)
     if not client:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
 
-    dues_by_client, payments_by_due = _group_dues_and_payments(db, [client["id"]])
+    dues_by_client, payments_by_due = await _group_dues_and_payments(db, [client["id"]])
     active_dues = dues_by_client.get(client["id"], [])
 
     now = datetime.now(timezone.utc)
@@ -314,7 +319,7 @@ def clear_all_client_dues(
                     "payment_date": now.date().isoformat(),
                     "payment_time": now.time().replace(microsecond=0).isoformat(),
                     "payment_method": "Settlement",
-                    "reference_no": generate_receipt_no(db),
+                    "reference_no": await generate_receipt_no(db),
                     "note": "Cleared all outstanding dues",
                     "created_by": current_user["id"],
                     "created_at": now,
@@ -326,9 +331,9 @@ def clear_all_client_dues(
             total_cleared += remaining
 
     if new_payments:
-        db.payments.insert_many(new_payments)
+        await db.payments.insert_many(new_payments)
 
-    record_audit(
+    await record_audit(
         db,
         user_id=current_user["id"],
         action="CLEAR",

@@ -1,19 +1,21 @@
+import asyncio
 import uuid
 from datetime import datetime, timezone
 
-from app.database import ensure_indexes, get_db
+from app.database import close_mongo_connection, connect_to_mongo, ensure_indexes, get_db
 from app.security import hash_password
 
 
-def init_db_and_seed() -> None:
+async def init_db_and_seed() -> None:
     """Ensure MongoDB indexes exist and seed initial admin/creator users."""
+    await connect_to_mongo()
     db = get_db()
-    ensure_indexes(db)
+    await ensure_indexes(db)
 
     now = datetime.now(timezone.utc)
 
-    if not db.users.find_one({"role": "admin"}):
-        db.users.insert_one(
+    if not await db.users.find_one({"role": "admin"}):
+        await db.users.insert_one(
             {
                 "id": str(uuid.uuid4()),
                 "email": "admin@khatabook.local",
@@ -25,8 +27,8 @@ def init_db_and_seed() -> None:
             }
         )
 
-    if not db.users.find_one({"email": "sunilthadaka@gmail.com"}):
-        db.users.insert_one(
+    if not await db.users.find_one({"email": "sunilthadaka@gmail.com"}):
+        await db.users.insert_one(
             {
                 "id": str(uuid.uuid4()),
                 "email": "sunilthadaka@gmail.com",
@@ -38,8 +40,8 @@ def init_db_and_seed() -> None:
             }
         )
 
-    if not db.users.find_one({"email": "creator@khatabook.local"}):
-        db.users.insert_one(
+    if not await db.users.find_one({"email": "creator@khatabook.local"}):
+        await db.users.insert_one(
             {
                 "id": str(uuid.uuid4()),
                 "email": "creator@khatabook.local",
@@ -53,5 +55,11 @@ def init_db_and_seed() -> None:
 
 
 if __name__ == "__main__":
-    init_db_and_seed()
-    print("MongoDB initialized and seeded.")
+    async def _run():
+        try:
+            await init_db_and_seed()
+            print("MongoDB initialized and seeded.")
+        finally:
+            await close_mongo_connection()
+
+    asyncio.run(_run())

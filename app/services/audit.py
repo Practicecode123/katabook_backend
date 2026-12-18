@@ -1,10 +1,10 @@
 import uuid
 from datetime import datetime, timezone
-from pymongo.database import Database
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
 
-def record_audit(
-    db: Database,
+async def record_audit(
+    db: AsyncIOMotorDatabase,
     *,
     user_id: str | None,
     action: str,
@@ -14,7 +14,7 @@ def record_audit(
     new_data: dict | None = None,
 ) -> None:
     """Append an immutable audit log document to MongoDB."""
-    db.audit_logs.insert_one(
+    await db.audit_logs.insert_one(
         {
             "id": str(uuid.uuid4()),
             "user_id": user_id,

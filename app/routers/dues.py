@@ -2,9 +2,9 @@ import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pymongo.database import Database
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.database import get_db
+from app.database import get_db, validate_ref_id
 from app.schemas.schemas import DueCreate, DueOut, DueUpdate
 from app.security import get_current_user
 from app.services.audit import record_audit
@@ -14,17 +14,19 @@ router = APIRouter(prefix="/api/dues", tags=["Dues"])
 
 
 @router.get("/all", response_model=list[DueOut])
-def list_all_dues(
+async def list_all_dues(
     q: str = Query(default="", description="Search by client name, phone, code, or purpose"),
     status_filter: str = Query(default="all", alias="status"),
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     sort: str = Query(default="newest"),
     _: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    clients = list(db.clients.find({"is_deleted": False}, {"_id": 0}))
+    clients = await db.clients.find({"is_deleted": False}, {"_id": 0}).to_list(length=None)
     clients_map = {c["id"]: c for c in clients}
+    if not clients_map:
+        return []
 
     due_query: dict = {
         "is_deleted": False,
@@ -38,10 +40,14 @@ def list_all_dues(
             date_cond["$lte"] = date_to.isoformat()
         due_query["due_date"] = date_cond
 
-    dues = list(db.dues.find(due_query, {"_id": 0}))
+    dues = await db.dues.find(due_query, {"_id": 0}).to_list(length=None)
     due_ids = [d["id"] for d in dues]
-    payments = list(
-        db.payments.find({"due_id": {"$in": due_ids}, "is_deleted": False}, {"_id": 0})
+    payments = (
+        await db.payments.find(
+            {"due_id": {"$in": due_ids}, "is_deleted": False}, {"_id": 0}
+        ).to_list(length=None)
+        if due_ids
+        else []
     )
     payments_by_due: dict[str, list[dict]] = {}
     for p in payments:
@@ -79,15 +85,16 @@ def list_all_dues(
 
 
 @router.post("", response_model=DueOut, status_code=status.HTTP_201_CREATED)
-def create_due(
+async def create_due(
     payload: DueCreate,
     current_user: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    client = db.clients.find_one(
+    ref = validate_ref_id(payload.client_id, allow_client_code=True)
+    client = await db.clients.find_one(
         {
             "is_deleted": False,
-            "$or": [{"id": payload.client_id}, {"client_code": payload.client_id}],
+            "$or": [{"id": ref}, {"client_code": ref}],
         },
         {"_id": 0},
     )
@@ -117,7 +124,7 @@ def create_due(
         "updated_at": now,
         "is_deleted": False,
     }
-    db.dues.insert_one(due_doc.copy())
+    await db.dues.insert_one(due_doc.copy())
 
     initial_payments: list[dict] = []
     if payload.initial_received_amount and payload.initial_received_amount > Decimal("0.00"):
@@ -129,17 +136,17 @@ def create_due(
             "payment_date": pay_dt.isoformat(),
             "payment_time": now.time().replace(microsecond=0).isoformat(),
             "payment_method": (payload.initial_payment_method or "UPI").strip(),
-            "reference_no": (payload.initial_reference_no or "").strip() or generate_receipt_no(db),
+            "reference_no": (payload.initial_reference_no or "").strip() or await generate_receipt_no(db),
             "note": "Initial payment at due creation",
             "created_by": current_user["id"],
             "created_at": now,
             "updated_at": now,
             "is_deleted": False,
         }
-        db.payments.insert_one(payment_doc.copy())
+        await db.payments.insert_one(payment_doc.copy())
         initial_payments.append(payment_doc)
 
-    record_audit(
+    await record_audit(
         db,
         user_id=current_user["id"],
         action="CREATE",
@@ -156,19 +163,20 @@ def create_due(
 
 
 @router.put("/{due_id}", response_model=DueOut)
-def update_due(
+async def update_due(
     due_id: str,
     payload: DueUpdate,
     current_user: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    due = db.dues.find_one({"id": due_id, "is_deleted": False}, {"_id": 0})
+    did = validate_ref_id(due_id)
+    due = await db.dues.find_one({"id": did, "is_deleted": False}, {"_id": 0})
     if not due:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Due entry not found")
 
-    payments = list(
-        db.payments.find({"due_id": due_id, "is_deleted": False}, {"_id": 0})
-    )
+    payments = await db.payments.find(
+        {"due_id": did, "is_deleted": False}, {"_id": 0}
+    ).to_list(length=None)
     paid_so_far = sum((to_decimal(p["amount"]) for p in payments), Decimal("0.00"))
     if payload.due_amount is not None and payload.due_amount < paid_so_far:
         raise HTTPException(
@@ -201,10 +209,10 @@ def update_due(
     if payload.note is not None:
         updates["note"] = payload.note.strip() or None
 
-    db.dues.update_one({"id": due_id}, {"$set": updates})
+    await db.dues.update_one({"id": did}, {"$set": updates})
     due.update(updates)
 
-    record_audit(
+    await record_audit(
         db,
         user_id=current_user["id"],
         action="UPDATE",
@@ -217,28 +225,29 @@ def update_due(
             "due_date": due["due_date"],
         },
     )
-    client = db.clients.find_one({"id": due["client_id"]}, {"_id": 0})
+    client = await db.clients.find_one({"id": due["client_id"]}, {"_id": 0})
     return compute_due_out(due, payments, client)
 
 
 @router.delete("/{due_id}")
-def delete_due(
+async def delete_due(
     due_id: str,
     current_user: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    due = db.dues.find_one({"id": due_id, "is_deleted": False}, {"_id": 0})
+    did = validate_ref_id(due_id)
+    due = await db.dues.find_one({"id": did, "is_deleted": False}, {"_id": 0})
     if not due:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Due entry not found")
 
     now = datetime.now(timezone.utc)
-    db.dues.update_one({"id": due_id}, {"$set": {"is_deleted": True, "updated_at": now}})
-    db.payments.update_many(
-        {"due_id": due_id, "is_deleted": False},
+    await db.dues.update_one({"id": did}, {"$set": {"is_deleted": True, "updated_at": now}})
+    await db.payments.update_many(
+        {"due_id": did, "is_deleted": False},
         {"$set": {"is_deleted": True, "updated_at": now}},
     )
 
-    record_audit(
+    await record_audit(
         db,
         user_id=current_user["id"],
         action="DELETE",

@@ -1,6 +1,6 @@
 from datetime import date, time
 from decimal import Decimal
-from pymongo.database import Database
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.schemas.schemas import ClientSummaryOut, DueOut, PaymentOut
 
@@ -136,8 +136,8 @@ def compute_client_summary(
     )
 
 
-def generate_client_code(db: Database) -> str:
-    docs = db.clients.find({}, {"_id": 0, "client_code": 1})
+async def generate_client_code(db: AsyncIOMotorDatabase) -> str:
+    docs = await db.clients.find({}, {"_id": 0, "client_code": 1}).to_list(length=None)
     max_num = 0
     for doc in docs:
         code = doc.get("client_code", "")
@@ -158,6 +158,6 @@ def generate_client_code(db: Database) -> str:
     return f"CL-{max_num + 1:03d}"
 
 
-def generate_receipt_no(db: Database) -> str:
-    count = db.payments.count_documents({})
+async def generate_receipt_no(db: AsyncIOMotorDatabase) -> str:
+    count = await db.payments.count_documents({})
     return f"RCP-{1001 + count}"

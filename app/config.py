@@ -16,7 +16,10 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("MONGODB_URI", "MONGO_URI"),
     )
-    mongodb_db_name: str = "khatabook_pro"
+    db_name: str = Field(
+        default="khatabook_pro",
+        validation_alias=AliasChoices("DB_NAME", "MONGODB_DB_NAME"),
+    )
     jwt_secret: str = "dev-only-change-in-production"
     jwt_algorithm: str = "HS256"
 

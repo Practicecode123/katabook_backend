@@ -6,7 +6,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from app.config import get_settings
-from app.database import get_mongo_client
+from app.database import close_mongo_connection, get_mongo_client
 from app.routers import auth, clients, dashboard, dues, payments, users
 from app.security import limiter
 from app.seed import init_db_and_seed
@@ -18,10 +18,11 @@ logger = logging.getLogger("khatabook")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     try:
-        init_db_and_seed()
+        await init_db_and_seed()
     except Exception as exc:
         logger.error("MongoDB startup initialization failed: %s", exc)
     yield
+    await close_mongo_connection()
 
 
 app = FastAPI(
@@ -34,11 +35,15 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-allowed_origins = [
-    origin.strip().rstrip("/")
-    for origin in settings.frontend_url.split(",")
-    if origin.strip()
-]
+allowed_origins = []
+for origin in settings.frontend_url.split(","):
+    cleaned = origin.strip().rstrip("/")
+    if not cleaned:
+        continue
+    if not cleaned.startswith(("http://", "https://")):
+        cleaned = f"https://{cleaned}"
+    if cleaned not in allowed_origins:
+        allowed_origins.append(cleaned)
 for default_origin in (
     "https://katabook-frontend-15hknoshd-akhilthadaka97-3631s-projects.vercel.app",
     "https://katabook-frontend.vercel.app",
@@ -50,13 +55,10 @@ for default_origin in (
     if default_origin not in allowed_origins:
         allowed_origins.append(default_origin)
 
-print(f"Startup CORS allowed_origins: {allowed_origins}")
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_origin_regex=r"https://.*\.vercel\.app",
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -72,11 +74,11 @@ app.include_router(dashboard.router)
 @app.get("/", tags=["Health"])
 @app.get("/health", tags=["Health"])
 @app.get("/api/health", tags=["Health"])
-def health_check() -> dict[str, str]:
+async def health_check() -> dict[str, str]:
     """Verify that the backend service and MongoDB Atlas are reachable."""
     db_status = "connected"
     try:
-        get_mongo_client().admin.command("ping")
+        await get_mongo_client().admin.command("ping")
     except Exception:
         db_status = "disconnected"
     return {

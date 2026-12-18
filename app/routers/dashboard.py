@@ -1,25 +1,33 @@
 from datetime import date
 from decimal import Decimal
 from fastapi import APIRouter, Depends, Query
-from pymongo.database import Database
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.database import get_db
 from app.schemas.schemas import DashboardSummaryOut
 from app.security import get_current_user
-from app.services.finance import compute_client_summary, compute_due_out, to_decimal
+from app.services.finance import compute_client_summary, compute_due_out
 
 router = APIRouter(prefix="/api", tags=["Dashboard & Reports"])
 
 
-def _load_active_graph(db: Database):
-    clients = list(db.clients.find({"is_deleted": False}, {"_id": 0}))
+async def _load_active_graph(db: AsyncIOMotorDatabase):
+    clients = await db.clients.find({"is_deleted": False}, {"_id": 0}).to_list(length=None)
     client_ids = [c["id"] for c in clients]
-    dues = list(
-        db.dues.find({"client_id": {"$in": client_ids}, "is_deleted": False}, {"_id": 0})
+    dues = (
+        await db.dues.find(
+            {"client_id": {"$in": client_ids}, "is_deleted": False}, {"_id": 0}
+        ).to_list(length=None)
+        if client_ids
+        else []
     )
     due_ids = [d["id"] for d in dues]
-    payments = list(
-        db.payments.find({"due_id": {"$in": due_ids}, "is_deleted": False}, {"_id": 0})
+    payments = (
+        await db.payments.find(
+            {"due_id": {"$in": due_ids}, "is_deleted": False}, {"_id": 0}
+        ).to_list(length=None)
+        if due_ids
+        else []
     )
     dues_by_client: dict[str, list[dict]] = {}
     for d in dues:
@@ -31,11 +39,11 @@ def _load_active_graph(db: Database):
 
 
 @router.get("/dashboard", response_model=DashboardSummaryOut)
-def get_dashboard_summary(
+async def get_dashboard_summary(
     _: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    clients, dues, _, dues_by_client, payments_by_due = _load_active_graph(db)
+    clients, dues, _, dues_by_client, payments_by_due = await _load_active_graph(db)
     total_clients = len(clients)
     total_bills = len(dues)
     total_billed = Decimal("0.00")
@@ -71,13 +79,13 @@ def get_dashboard_summary(
 
 
 @router.get("/reports")
-def get_reports(
+async def get_reports(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     _: dict = Depends(get_current_user),
-    db: Database = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    clients, _, _, dues_by_client, payments_by_due = _load_active_graph(db)
+    clients, _, _, dues_by_client, payments_by_due = await _load_active_graph(db)
 
     client_summaries = []
     monthly_map: dict[str, dict[str, Decimal]] = {}
