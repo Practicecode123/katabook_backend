@@ -1,7 +1,9 @@
 import logging
+import os
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -33,36 +35,58 @@ app = FastAPI(
     redirect_slashes=False,
 )
 
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-
-allowed_origins = []
-for origin in settings.frontend_url.split(","):
-    cleaned = origin.strip().rstrip("/")
+raw_frontend = os.getenv("FRONTEND_URL", settings.frontend_url)
+origins: list[str] = []
+for raw in raw_frontend.split(","):
+    cleaned = raw.strip().rstrip("/")
     if not cleaned:
         continue
     if not cleaned.startswith(("http://", "https://")):
         cleaned = f"https://{cleaned}"
-    if cleaned not in allowed_origins:
-        allowed_origins.append(cleaned)
+    if cleaned not in origins:
+        origins.append(cleaned)
+
 for default_origin in (
-    "https://katabook-frontend-15hknoshd-akhilthadaka97-3631s-projects.vercel.app",
-    "https://katabook-frontend.vercel.app",
+    "https://sunildue.vercel.app",
     "http://localhost:5173",
     "http://localhost:5174",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:5174",
 ):
-    if default_origin not in allowed_origins:
-        allowed_origins.append(default_origin)
+    if default_origin not in origins:
+        origins.append(default_origin)
+
+print(f"Startup CORS allowed_origins: {origins}")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_origin_regex=r"https://.*\.vercel\.app",
+    allow_origins=origins,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
+    max_age=600,
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_: Request, exc: HTTPException) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled server error: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+    )
+
 
 app.include_router(auth.router)
 app.include_router(users.router)
