@@ -16,16 +16,18 @@ def get_mongo_client() -> MongoClient:
     global _client
     if _client is None:
         if not settings.mongodb_uri:
-            raise RuntimeError("MONGODB_URI is not configured in environment variables")
+            raise RuntimeError("MONGODB_URI (or MONGO_URI) is not configured in environment variables")
         kwargs: dict = {
-            "serverSelectionTimeoutMS": 15000,
-            "connectTimeoutMS": 15000,
+            "serverSelectionTimeoutMS": 30000,
+            "connectTimeoutMS": 30000,
             "retryWrites": True,
         }
         if settings.mongodb_uri.startswith("mongodb+srv://") or "tls=true" in settings.mongodb_uri.lower():
             kwargs["tls"] = True
             kwargs["tlsCAFile"] = certifi.where()
-        _client = MongoClient(settings.mongodb_uri, **kwargs)
+        client = MongoClient(settings.mongodb_uri, **kwargs)
+        client.admin.command("ping")
+        _client = client
     return _client
 
 
