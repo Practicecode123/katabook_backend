@@ -17,6 +17,14 @@ router = APIRouter(prefix="/api/auth", tags=["Auth"])
 settings = get_settings()
 
 
+def _is_https_request(request: Request) -> bool:
+    return (
+        settings.environment == "production"
+        or request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+
+
 @router.post("/login", response_model=UserOut)
 @limiter.limit("5/minute")
 def login(
@@ -39,13 +47,13 @@ def login(
         )
 
     token = create_access_token(user["id"], user["role"])
-    is_prod = settings.environment == "production"
+    is_https = _is_https_request(request)
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
-        samesite="none" if is_prod else "lax",
-        secure=is_prod,
+        samesite="none" if is_https else "lax",
+        secure=is_https,
         max_age=60 * 60 * 12,
         path="/",
     )
@@ -53,13 +61,13 @@ def login(
 
 
 @router.post("/logout")
-def logout(response: Response):
-    is_prod = settings.environment == "production"
+def logout(request: Request, response: Response):
+    is_https = _is_https_request(request)
     response.delete_cookie(
         key=COOKIE_NAME,
         path="/",
-        samesite="none" if is_prod else "lax",
-        secure=is_prod,
+        samesite="none" if is_https else "lax",
+        secure=is_https,
     )
     return {"message": "Logged out"}
 
