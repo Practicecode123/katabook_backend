@@ -144,6 +144,20 @@ class DueCreate(BaseModel):
     initial_reference_no: str | None = Field(default=None, max_length=100)
 
 
+class ClientDueCreate(BaseModel):
+    purpose: str = Field(..., min_length=1, max_length=500)
+    description: str | None = Field(default=None, max_length=1000)
+    due_amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
+    bill_date: date | None = None
+    due_date: date
+    due_time: time = time(12, 0, 0)
+    note: str | None = Field(default=None, max_length=1000)
+    initial_received_amount: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    initial_payment_date: date | None = None
+    initial_payment_method: str | None = Field(default="UPI", max_length=50)
+    initial_reference_no: str | None = Field(default=None, max_length=100)
+
+
 class DueUpdate(BaseModel):
     purpose: str | None = Field(default=None, min_length=1, max_length=500)
     description: str | None = Field(default=None, max_length=1000)

@@ -83,6 +83,7 @@ async def health_check() -> dict[str, str]:
         db_status = "disconnected"
     return {
         "status": "ok",
+        "db": db_status,
         "service": settings.app_name,
         "environment": settings.environment,
         "database": f"mongodb:{db_status}",

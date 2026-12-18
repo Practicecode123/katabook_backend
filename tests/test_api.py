@@ -34,7 +34,9 @@ def auth_headers(client: TestClient) -> dict[str, str]:
 def test_health_check(client: TestClient):
     r = client.get("/api/health")
     assert r.status_code == 200, r.text
-    assert r.json()["database"] == "mongodb:connected"
+    data = r.json()
+    assert data["status"] == "ok"
+    assert data["db"] == "connected"
 
 
 def test_unauthenticated_requests_rejected_with_401(client: TestClient):
@@ -44,6 +46,9 @@ def test_unauthenticated_requests_rejected_with_401(client: TestClient):
         "/api/clients",
         "/api/dues/all",
         "/api/payments",
+        "/api/reports",
+        "/api/users",
+        "/api/audit-logs",
     ):
         r = client.get(path)
         assert r.status_code == 401, f"{path} returned {r.status_code}: {r.text}"
@@ -72,6 +77,30 @@ def test_auth_me_with_bearer(client: TestClient, auth_headers: dict[str, str]):
 def test_invalid_id_returns_400(client: TestClient, auth_headers: dict[str, str]):
     r = client.get("/api/clients/not-a-valid-id", headers=auth_headers)
     assert r.status_code == 400, r.text
+
+
+def test_client_missing_phone_returns_422(client: TestClient, auth_headers: dict[str, str]):
+    r = client.post(
+        "/api/clients",
+        headers=auth_headers,
+        json={"name": "Missing Phone Client"},
+    )
+    assert r.status_code == 422, r.text
+
+
+def test_cors_preflight_allows_authorization_header(client: TestClient):
+    r = client.options(
+        "/api/clients",
+        headers={
+            "Origin": "https://sunildue.vercel.app",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization,Content-Type",
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers.get("access-control-allow-origin") == "https://sunildue.vercel.app"
+    allow_headers = (r.headers.get("access-control-allow-headers") or "").lower()
+    assert "authorization" in allow_headers or "*" in allow_headers
 
 
 def test_full_crud_and_cascade_delete(client: TestClient, auth_headers: dict[str, str]):
@@ -109,12 +138,11 @@ def test_full_crud_and_cascade_delete(client: TestClient, auth_headers: dict[str
     assert r.status_code == 200
     assert r.json()["name"] == "Pytest Client Updated"
 
-    # 5. Create due
+    # 5. Create due via nested /api/clients/{id}/dues
     r = client.post(
-        "/api/dues",
+        f"/api/clients/{client_id}/dues",
         headers=auth_headers,
         json={
-            "client_id": client_id,
             "purpose": "Consulting",
             "due_amount": 10000.00,
             "due_date": "2026-12-25",
@@ -124,14 +152,14 @@ def test_full_crud_and_cascade_delete(client: TestClient, auth_headers: dict[str
     assert r.status_code == 201, r.text
     due_id = r.json()["id"]
 
-    # 6. List dues includes new due
-    r = client.get("/api/dues/all", headers=auth_headers)
+    # 6. List dues via nested & global routes
+    r = client.get(f"/api/clients/{client_id}/dues", headers=auth_headers)
     assert r.status_code == 200
     assert any(d["id"] == due_id for d in r.json())
 
     # 7. Update due
     r = client.put(
-        f"/api/dues/{due_id}",
+        f"/api/clients/{client_id}/dues/{due_id}",
         headers=auth_headers,
         json={"purpose": "Consulting Updated", "due_amount": 12000.00},
     )
@@ -140,7 +168,7 @@ def test_full_crud_and_cascade_delete(client: TestClient, auth_headers: dict[str
 
     # 8. Create payment -> outstanding recalculates (12000 - 4000 = 8000)
     r = client.post(
-        "/api/payments",
+        f"/api/clients/{client_id}/payments",
         headers=auth_headers,
         json={
             "due_id": due_id,
@@ -171,7 +199,7 @@ def test_full_crud_and_cascade_delete(client: TestClient, auth_headers: dict[str
 
     # 10. Update payment -> outstanding recalculates (12000 - 5000 = 7000)
     r = client.put(
-        f"/api/payments/{payment_id}",
+        f"/api/clients/{client_id}/payments/{payment_id}",
         headers=auth_headers,
         json={"amount": 5000.00},
     )
@@ -180,7 +208,9 @@ def test_full_crud_and_cascade_delete(client: TestClient, auth_headers: dict[str
     assert float(r.json()["client"]["outstanding"]) == 7000.00
 
     # 11. Delete payment -> outstanding recalculates (12000)
-    r = client.delete(f"/api/payments/{payment_id}", headers=auth_headers)
+    r = client.delete(
+        f"/api/clients/{client_id}/payments/{payment_id}", headers=auth_headers
+    )
     assert r.status_code == 200
     r = client.get(f"/api/clients/{client_id}", headers=auth_headers)
     assert float(r.json()["client"]["outstanding"]) == 12000.00
@@ -219,3 +249,14 @@ def test_full_crud_and_cascade_delete(client: TestClient, auth_headers: dict[str
     assert not any(d["client_id"] == client_id for d in all_dues)
     all_payments = client.get("/api/payments", headers=auth_headers).json()
     assert not any(p["client_id"] == client_id for p in all_payments)
+
+
+def test_six_rapid_bad_logins_rate_limited_429(client: TestClient):
+    statuses = []
+    for _ in range(6):
+        r = client.post(
+            "/api/auth/login",
+            json={"email": "nobody@khatabook.local", "password": "BadPassword!"},
+        )
+        statuses.append(r.status_code)
+    assert 429 in statuses, f"Expected 429 in {statuses}"

@@ -6,11 +6,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.database import get_db, validate_ref_id
+from app.routers import dues as dues_router
+from app.routers import payments as payments_router
 from app.schemas.schemas import (
     ClientCreate,
+    ClientDueCreate,
     ClientProfileOut,
     ClientSummaryOut,
     ClientUpdate,
+    DueCreate,
+    DueOut,
+    DueUpdate,
+    PaymentCreate,
+    PaymentOut,
+    PaymentUpdate,
 )
 from app.security import get_current_user
 from app.services.audit import record_audit
@@ -346,3 +355,109 @@ async def clear_all_client_dues(
         "cleared_dues": cleared_count,
         "total_cleared": str(total_cleared),
     }
+
+
+@router.get("/{client_ref}/dues", response_model=list[DueOut])
+async def list_client_dues(
+    client_ref: str,
+    _: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    client = await _find_active_client(db, client_ref)
+    if not client:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
+    dues_by_client, payments_by_due = await _group_dues_and_payments(db, [client["id"]])
+    active_dues = dues_by_client.get(client["id"], [])
+    active_dues.sort(key=lambda d: (str(d["due_date"]), str(d.get("due_time", ""))), reverse=True)
+    return [compute_due_out(d, payments_by_due.get(d["id"], []), client) for d in active_dues]
+
+
+@router.post("/{client_ref}/dues", response_model=DueOut, status_code=status.HTTP_201_CREATED)
+async def create_client_due(
+    client_ref: str,
+    payload: ClientDueCreate,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    client = await _find_active_client(db, client_ref)
+    if not client:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
+    due_payload = DueCreate(client_id=client["id"], **payload.model_dump())
+    return await dues_router.create_due(due_payload, current_user, db)
+
+
+@router.put("/{client_ref}/dues/{due_id}", response_model=DueOut)
+async def update_client_due(
+    client_ref: str,
+    due_id: str,
+    payload: DueUpdate,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    client = await _find_active_client(db, client_ref)
+    if not client:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
+    return await dues_router.update_due(due_id, payload, current_user, db)
+
+
+@router.delete("/{client_ref}/dues/{due_id}")
+async def delete_client_due(
+    client_ref: str,
+    due_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    client = await _find_active_client(db, client_ref)
+    if not client:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
+    return await dues_router.delete_due(due_id, current_user, db)
+
+
+@router.get("/{client_ref}/payments", response_model=list[PaymentOut])
+async def list_client_payments(
+    client_ref: str,
+    _: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    profile = await get_client_profile(client_ref, _, db)
+    return profile.payments
+
+
+@router.post("/{client_ref}/payments", response_model=PaymentOut, status_code=status.HTTP_201_CREATED)
+async def create_client_payment(
+    client_ref: str,
+    payload: PaymentCreate,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    client = await _find_active_client(db, client_ref)
+    if not client:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
+    return await payments_router.create_payment(payload, current_user, db)
+
+
+@router.put("/{client_ref}/payments/{payment_id}", response_model=PaymentOut)
+async def update_client_payment(
+    client_ref: str,
+    payment_id: str,
+    payload: PaymentUpdate,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    client = await _find_active_client(db, client_ref)
+    if not client:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
+    return await payments_router.update_payment(payment_id, payload, current_user, db)
+
+
+@router.delete("/{client_ref}/payments/{payment_id}")
+async def delete_client_payment(
+    client_ref: str,
+    payment_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    client = await _find_active_client(db, client_ref)
+    if not client:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found")
+    return await payments_router.delete_payment(payment_id, current_user, db)
